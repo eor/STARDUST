@@ -94,11 +94,53 @@ CONF_INCL= -I${HOME}/local/include
 CONF_LIB = -L${HOME}/local/lib
 
 # path to boost includes
+# NB this points at the ROOT of an unpacked Boost tarball, not at an include/
+# subdirectory, because that is where a tarball keeps the boost/ tree. An
+# *installed* Boost (module, apt, brew) is laid out differently -- see below.
 BOOST_INCL = -I${HOME}/local/boost_1_91_0
 
+#----------------------------------------------------------------------
+# Lmod / EasyBuild alternative (docs/SETUP.md scenario B)
+#
+# Comment out the five definitions above and use these instead. Note that
+# BOOST_INCL gains an /include here: an installed Boost puts the boost/ tree
+# under $EBROOTBOOST/include, whereas an unpacked tarball has it at the root.
+# Getting this wrong gives "boost/numeric/odeint.hpp: No such file".
+#
+# GSL_INCL   = -I$(EBROOTGSL)/include
+# GSL_LIB    = -L$(EBROOTGSL)/lib
+# BOOST_INCL = -I$(EBROOTBOOST)/include
+#
+# libconfig is usually NOT available as a module; keep CONF_INCL/CONF_LIB
+# pointing at your own prefix. Check whether it landed in lib or lib64.
+#
+# Verify each path resolves before building:
+#   ls $EBROOTGSL/include/gsl/gsl_odeiv.h
+#   ls $EBROOTGSL/lib*/libgsl.*
+#   ls $EBROOTBOOST/include/boost/numeric/odeint.hpp
+#
+# Guard against building with the modules unloaded. Without this, $(EBROOTGSL)
+# expands to nothing, the flags become -I/include -L/lib, and the failure is a
+# confusing missing-header error rather than a missing-module one. Uncomment
+# alongside the definitions above:
+#
+# ifeq ($(EBROOTGSL),)
+# $(error EBROOTGSL is unset -- run: module load GSL/2.7-GCC-11.3.0)
+# endif
+# ifeq ($(EBROOTBOOST),)
+# $(error EBROOTBOOST is unset -- run: module load Boost/1.79.0-GCC-11.3.0)
+# endif
+#----------------------------------------------------------------------
 
-CFLAGS   = $(OPTIONS) $(GSL_INCL) $(BOOST_INCL) $(CONF_INCL)
-CPPFLAGS =
+
+# CPPSTD must appear here: it is the only thing that reaches the compiler, since
+# the .c.o rule below passes $(CFLAGS) alone. Without it the build silently uses
+# g++'s default standard -- gnu++17 on GCC 11+, but gnu++14 on GCC 10 and earlier.
+CFLAGS   = $(OPTIONS) $(CPPSTD) $(GSL_INCL) $(BOOST_INCL) $(CONF_INCL)
+# The .cpp.o rule uses CPPFLAGS, which was empty: any .cpp file would have been
+# compiled with no standard and no include paths. There are none today, so this
+# is precautionary.
+CPPFLAGS = $(CFLAGS)
 
 
 LIBS     =  -lconfig $(CONF_LIB) $(CONF_INCL) -lgsl -lgslcblas -lm  $(GSL_LIB) $(GSL_INCL)  $(BOOST_INCL)

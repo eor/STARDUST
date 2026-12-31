@@ -109,10 +109,13 @@ tar -xzf gsl-2.8.tar.gz && cd gsl-2.8
 ./configure --prefix=$INSTALL_DIR && make -j4 && make install
 cd ..
 
-# libconfig
-wget [https://github.com/hyperrealm/libconfig/releases/download/v1.8.2/libconfig-1.8.2.tar.gz](https://github.com/hyperrealm/libconfig/archive/refs/tags/v1.8.2.tar.gz)
+# libconfig -- NOTE: no ./configure in this archive, see the section below.
+# libconfig publishes no release assets, so the only archive available is the
+# git tag snapshot, which has configure.ac but no generated configure.
+wget https://github.com/hyperrealm/libconfig/archive/refs/tags/v1.8.2.tar.gz
 tar -xzf v1.8.2.tar.gz && cd libconfig-1.8.2
-./configure --prefix=$INSTALL_DIR && make -j4 && make install
+cmake -S . -B build -DCMAKE_INSTALL_PREFIX=$INSTALL_DIR -DBUILD_SHARED_LIBS=OFF
+cmake --build build -j4 && cmake --install build
 cd ..
 
 # Boost (header-only for our purposes — odeint needs no compiled libraries)
@@ -121,12 +124,69 @@ tar -xzf boost_1_91_0.tar.gz
 # nothing further to build — point BOOST_INCL at boost_1_91_0/ directly
 ```
 
+### libconfig: `./configure: No such file or directory`
+
+If `./configure` does not exist in the unpacked directory, you have a **git tag archive**
+rather than a **release tarball**. Both unpack to `libconfig-1.8.2/`, but only the release
+tarball ships the generated `configure`; a tag archive contains `configure.ac` and expects you
+to generate it. Check which you have: if there is a `CMakeLists.txt` and a `configure.ac` but no
+`configure`, it is the archive.
+
+Three ways forward, easiest first.
+
+**1. Build with CMake (recommended -- uses what you already have).**
+
+```bash
+module load CMake            # or ensure cmake >= 3.10 is on PATH
+cd $INSTALL_DIR/src/libconfig-1.8.2
+cmake -S . -B build -DCMAKE_INSTALL_PREFIX=$INSTALL_DIR -DBUILD_SHARED_LIBS=OFF
+cmake --build build -j4
+cmake --install build
+```
+
+`BUILD_SHARED_LIBS=OFF` is deliberate. STARDUST only needs the C library (`src/config.c`
+includes `<libconfig.h>`; the C++ `libconfig++` is not used), libconfig is small, and a static
+link means the STARDUST binary has no runtime dependency on `$INSTALL_DIR/lib`. That matters on
+a cluster: a batch job does not inherit your interactive environment, so a *shared* libconfig
+needs `LD_LIBRARY_PATH` set inside the job script or the binary fails at startup with
+`libconfig.so.11: cannot open shared object file`. Static linking removes that failure mode.
+
+Check where it installed, since CMake may choose `lib64`:
+
+```bash
+ls $INSTALL_DIR/lib*/libconfig.* $INSTALL_DIR/include/libconfig.h
+```
+
+and set the Makefile's `CONF_LIB` to match (`-L$HOME/local/lib` or `-L$HOME/local/lib64`).
+
+**2. Generate `configure` yourself,** if you would rather use autotools:
+
+```bash
+module load Autoconf Automake libtool
+cd $INSTALL_DIR/src/libconfig-1.8.2
+autoreconf -i
+./configure --prefix=$INSTALL_DIR && make -j4 && make install
+```
+
+**3. There is no release tarball to fall back on.** Worth stating plainly, because it is the
+obvious thing to try next: libconfig attaches **no assets** to its GitHub releases -- v1.8, v1.8.1
+and v1.8.2 all have an empty asset list. A URL of the form
+`.../releases/download/v1.8.2/libconfig-1.8.2.tar.gz` therefore cannot resolve, which is exactly
+the error these instructions used to contain. The tag snapshot is the only archive available, so
+option 1 or 2 above is required.
+
+---
+
 Then add to your shell profile:
 
 ```bash
 export LD_LIBRARY_PATH=$HOME/local/lib:$LD_LIBRARY_PATH
 export PKG_CONFIG_PATH=$HOME/local/lib/pkgconfig:$PKG_CONFIG_PATH
 ```
+
+(The `LD_LIBRARY_PATH` line is unnecessary if you built libconfig statically as in option 1
+above, and GSL is the only other library here that produces one. Remember that a SLURM batch
+job needs these set too -- exporting them in your profile does not always reach the job.)
 
 ---
 
