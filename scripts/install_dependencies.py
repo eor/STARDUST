@@ -36,9 +36,15 @@ GSL_VERSION = "2.8"
 GSL_URL = f"https://ftp.gnu.org/gnu/gsl/gsl-{GSL_VERSION}.tar.gz"
 
 LIBCONFIG_VERSION = "1.8.2"
+# NOTE: libconfig publishes NO release assets -- v1.8, v1.8.1 and v1.8.2 all have
+# an empty asset list, so the .../releases/download/... URL used here previously
+# could never have resolved. The only archive GitHub serves is the auto-generated
+# tag snapshot below. It unpacks to libconfig-<version>/ but, being a git
+# snapshot rather than a dist tarball, it contains configure.ac and NOT a
+# generated ./configure -- see build_libconfig() for how that is handled.
 LIBCONFIG_URL = (
-    "https://github.com/hyperrealm/libconfig/releases/download/"
-    f"v{LIBCONFIG_VERSION}/libconfig-{LIBCONFIG_VERSION}.tar.gz"
+    "https://github.com/hyperrealm/libconfig/archive/refs/tags/"
+    f"v{LIBCONFIG_VERSION}.tar.gz"
 )
 
 # Boost is header-only for our purposes (Boost.odeint needs no compiled
@@ -165,13 +171,68 @@ def build_gsl(prefix, src_dir):
 
 
 def build_libconfig(prefix, src_dir):
+    """
+    Build libconfig from the tag snapshot.
+
+    The snapshot has no generated ./configure, so we cannot use the autotools
+    path directly. Two routes, preferring CMake because it needs nothing beyond
+    cmake itself, whereas autoreconf needs autoconf, automake and libtool.
+
+    We build a STATIC library on purpose. STARDUST needs only the C library
+    (src/config.c includes <libconfig.h>; libconfig++ is unused), libconfig is
+    small, and linking it statically means the STARDUST binary carries no
+    runtime dependency on <prefix>/lib. That matters on a cluster: a SLURM job
+    does not inherit an interactive environment, so a shared libconfig requires
+    LD_LIBRARY_PATH to be set inside the job script or the binary dies at
+    startup with "libconfig.so.11: cannot open shared object file".
+    """
     print(f"Building libconfig {LIBCONFIG_VERSION} ...")
     tarball = download(LIBCONFIG_URL, src_dir)
     run(f"tar -xzf '{tarball}' -C '{src_dir}'")
     build_dir = os.path.join(src_dir, f"libconfig-{LIBCONFIG_VERSION}")
-    run(f"./configure --prefix='{prefix}'", cwd=build_dir)
-    run("make -j4", cwd=build_dir)
-    run("make install", cwd=build_dir)
+
+    if not os.path.isdir(build_dir):
+        sys.exit(
+            f"expected {build_dir} after unpacking {tarball}.\n"
+            "If GitHub has changed its archive layout, check the directory name "
+            "with 'tar -tzf' and adjust build_dir."
+        )
+
+    if shutil.which("cmake"):
+        run(
+            f"cmake -S . -B build -DCMAKE_INSTALL_PREFIX='{prefix}' "
+            "-DBUILD_SHARED_LIBS=OFF",
+            cwd=build_dir,
+        )
+        run("cmake --build build -j4", cwd=build_dir)
+        run("cmake --install build", cwd=build_dir)
+    elif shutil.which("autoreconf"):
+        print("  cmake not found, falling back to autoreconf")
+        run("autoreconf -i", cwd=build_dir)
+        run(f"./configure --prefix='{prefix}' --disable-shared", cwd=build_dir)
+        run("make -j4", cwd=build_dir)
+        run("make install", cwd=build_dir)
+    else:
+        sys.exit(
+            "libconfig needs either cmake or autoreconf to build from the tag\n"
+            "snapshot, and neither is on PATH. On a module-based cluster try:\n"
+            "    module load CMake\n"
+            "or  module load Autoconf Automake libtool"
+        )
+
+    # CMake installs to lib64 on some distributions. Report what happened so the
+    # user can set the Makefile's CONF_LIB correctly.
+    for sub in ("lib", "lib64"):
+        cand = os.path.join(prefix, sub)
+        if os.path.isdir(cand) and any(
+            f.startswith("libconfig.") for f in os.listdir(cand)
+        ):
+            print(f"  libconfig installed into {cand}")
+            print(f"  set CONF_LIB = -L{cand} in src/Makefile")
+            break
+    else:
+        print("  WARNING: could not find libconfig.* under "
+              f"{prefix}/lib or {prefix}/lib64 -- check the install output")
 
 
 def fetch_boost(prefix, src_dir):
